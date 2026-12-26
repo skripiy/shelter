@@ -15,3 +15,6 @@ coverage/
 backups/
 docker/certbot/conf/
 docker/certbot/www/
+deploy/*.tar.gz
+*.tsbuildinfo
+supabase/.temp/

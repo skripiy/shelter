@@ -5,7 +5,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { Stack } from 'expo-router';
 import { supabase } from '@/lib/supabase';
-import { setPlayerId } from '@/lib/player';
+import { setPlayer } from '@/lib/player';
 import { C, R } from '@/theme';
 
 export default function NewGameScreen() {
@@ -30,7 +30,7 @@ export default function NewGameScreen() {
       return;
     }
 
-    setPlayerId(data.room_code, data.player_id);
+    setPlayer(data.room_code, data.player_id, data.secret);
     // window.location.replace — повне перезавантаження: гарантує стабільний
     // `code`-параметр у лобі та чистий JS-контекст.
     window.location.replace(`/lobby/${data.room_code}`);

@@ -7,7 +7,7 @@
 # Що змінює відносно базового файлу:
 #   • Додає зовнішній nginx з SSL (Let's Encrypt / Certbot)
 #   • Не відкриває жодних портів крім 8090 (HTTP) та 8453 (HTTPS)
-#   • Замінює build → готові образи з GHCR (GitHub Actions будує)
+#   • Замінює build → готові образи з GHCR (CI вимкнено: образи збирайте самі)
 #   • Вимикає Supabase Studio (безпека)
 #   • Встановлює restart: always
 #
@@ -51,7 +51,7 @@ services:
     command: "--version"
 
   # ── Заміна build → готові образи з GHCR ──────────────────────
-  # GitHub Actions будує і пушить; сервер тільки пулить.
+  # CI, що будував ці образи, видалено: збирайте локально (docker compose build).
   # Запуск оновлення: docker compose ... pull web admin && up -d
   # image: override замінює тег; --no-build у CI гарантує що build не запускається.
   # Якщо запускати без --no-build — docker використає локальний build (dev fallback).
