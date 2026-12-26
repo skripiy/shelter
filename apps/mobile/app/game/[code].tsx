@@ -5,7 +5,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams, router } from 'expo-router';
 import { supabase } from '@/lib/supabase';
-import { getPlayerId } from '@/lib/player';
+import { getPlayerId, getPlayerSecret } from '@/lib/player';
 import { C } from '@/theme';
 import type { GamePlayer } from '@shelter-accord/core';
 
@@ -39,6 +39,18 @@ const SEVERITY: Record<string, { label: string }> = {
   high: { label: 'ВИСОКА' }, extreme: { label: 'ЕКСТРЕМАЛЬНА' },
 };
 
+const ACTION_ERRORS: Record<string, string> = {
+  already_revealed_this_round: 'У цьому раунді картку вже розкрито.',
+  not_all_voted: 'Ще не всі проголосували.',
+  no_votes: 'Немає жодного голосу — нікого вибути.',
+  not_authorized: 'Сесію гравця не знайдено в цьому браузері.',
+  target_eliminated: 'Цей гравець уже вибув.',
+  cannot_vote_self: 'Не можна голосувати за себе.',
+  voter_eliminated: 'Ви вибули й не голосуєте.',
+  player_eliminated: 'Ви вибули.',
+  session_not_active: 'Гра вже не активна.',
+};
+
 // Feather icon for a card category (robust to apostrophe variants)
 function catIcon(name?: string): keyof typeof Feather.glyphMap {
   const n = (name ?? '').toLowerCase();
@@ -58,6 +70,7 @@ function initials(name: string): string {
 export default function GameScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const myId = code ? getPlayerId(code) : null;
+  const mySecret = code ? getPlayerSecret(code) : null;
 
   const [session, setSession] = useState<Session | null>(null);
   const [players, setPlayers] = useState<GamePlayer[]>([]);
@@ -67,6 +80,7 @@ export default function GameScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const load = useCallback(async (): Promise<string | null> => {
     const { data: s } = await supabase
@@ -83,14 +97,20 @@ export default function GameScreen() {
     const playerList = (pl as GamePlayer[]) ?? [];
     setPlayers(playerList);
 
-    const ids = playerList.map((p) => p.id);
-    if (ids.length) {
-      const { data: cd } = await supabase
+    // Чужі картки: RLS віддає лише розкриті (або всі — після фіналу).
+    // Свої (разом із прихованими) — через get_my_cards із секретом.
+    const [{ data: cd }, mine] = await Promise.all([
+      supabase
         .from('player_cards')
         .select('id, player_id, card_id, is_revealed, revealed_round, card:cards(name, description, category:card_categories(name, icon))')
-        .in('player_id', ids);
-      setCards((cd as unknown as CardRow[]) ?? []);
-    }
+        .eq('session_id', sess.id),
+      myId && mySecret
+        ? supabase.rpc('get_my_cards', { p_player_id: myId, p_secret: mySecret })
+        : Promise.resolve({ data: [] as CardRow[] }),
+    ]);
+    const myCardRows = ((mine as { data: unknown }).data as CardRow[] | null) ?? [];
+    const others = ((cd as unknown as CardRow[]) ?? []).filter((c) => c.player_id !== myId);
+    setCards([...others, ...myCardRows]);
 
     const { data: vt } = await supabase
       .from('votes').select('voter_id, target_id')
@@ -99,7 +119,7 @@ export default function GameScreen() {
 
     setLoading(false);
     return sess.id;
-  }, [code]);
+  }, [code, myId, mySecret]);
 
   useEffect(() => {
     if (!code) return;
@@ -110,9 +130,9 @@ export default function GameScreen() {
       channel = supabase
         .channel(`game:${sid}`)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'game_sessions', filter: `id=eq.${sid}` }, () => load())
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'game_players' }, () => load())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'game_players', filter: `session_id=eq.${sid}` }, () => load())
         .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: `session_id=eq.${sid}` }, () => load())
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'player_cards' }, () => load())
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'player_cards', filter: `session_id=eq.${sid}` }, () => load())
         .subscribe();
     })();
     return () => { if (channel) supabase.removeChannel(channel); };
@@ -127,6 +147,17 @@ export default function GameScreen() {
     (c) => c.revealed_round != null && c.revealed_round === session?.current_round,
   );
   const capacity = (session?.shelter?.capacity as number) ?? 0;
+  const aliveHumans = alive.filter((p) => !p.is_bot);
+  const humanVotes = votes.filter((v) => aliveHumans.some((h) => h.id === v.voter_id));
+  const allVoted = aliveHumans.length > 0 && humanVotes.length >= aliveHumans.length;
+  const cardsPerPlayer = myCards.length || 6;
+  const round = session?.current_round;
+
+  // Новий раунд або вибулий кандидат — скидаємо вибір у голосуванні
+  useEffect(() => { setSelected(null); }, [round]);
+  useEffect(() => {
+    if (selected && !alive.some((p) => p.id === selected)) setSelected(null);
+  }, [selected, alive]);
 
   useEffect(() => {
     if (!session || session.status !== 'finished' || session.epilogue) return;
@@ -136,12 +167,27 @@ export default function GameScreen() {
 
   async function call(fn: string, args: Record<string, unknown>) {
     setBusy(true);
+    setActionError(null);
     const { error: e } = await supabase.rpc(fn, args);
     if (e) {
-      if (!e.message?.includes('already_revealed_this_round')) setError(e.message);
+      const key = Object.keys(ACTION_ERRORS).find((k) => e.message?.includes(k));
+      if (key !== 'already_revealed_this_round') {
+        setActionError(key ? ACTION_ERRORS[key] : e.message);
+      }
     }
     await load();
     setBusy(false);
+  }
+
+  function resolveRound() {
+    if (!session) return;
+    if (!allVoted) {
+      const msg = `Проголосували ${humanVotes.length} з ${aliveHumans.length}. Підбити підсумки зараз?`;
+      if (typeof globalThis.confirm === 'function' && !globalThis.confirm(msg)) return;
+    }
+    call('resolve_round', {
+      p_session_id: session.id, p_player_id: myId, p_secret: mySecret, p_round: session.current_round,
+    });
   }
 
   if (loading) {
@@ -216,7 +262,7 @@ export default function GameScreen() {
         {/* вмістимість */}
         <View style={styles.capWrap}>
           <View style={styles.capHead}>
-            <Text style={styles.capLabel}>МІСЦЬ У ЧОВНІ</Text>
+            <Text style={styles.capLabel}>МІСЦЬ В УКРИТТІ</Text>
             <Text style={styles.capVal}>
               <Text style={styles.capValBig}>{capacity}</Text>
               <Text style={styles.capValSm}>  / {alive.length} претендентів</Text>
@@ -232,7 +278,7 @@ export default function GameScreen() {
           {alive.length > capacity && (
             <View style={styles.capNote}>
               <Feather name="alert-triangle" size={12} color={C.danger} />
-              <Text style={styles.capNoteTxt}>{alive.length - capacity} зайвих — комусь не місце на борту</Text>
+              <Text style={styles.capNoteTxt}>{alive.length - capacity} зайвих — комусь не вистачить місця</Text>
             </View>
           )}
         </View>
@@ -250,7 +296,7 @@ export default function GameScreen() {
 
       {players.map((p, i) => {
         const revealed = cards.filter((c) => c.player_id === p.id && c.is_revealed);
-        const total = cards.filter((c) => c.player_id === p.id).length || 6;
+        const total = Math.max(cardsPerPlayer, cards.filter((c) => c.player_id === p.id).length);
         const voteCount = votes.filter((v) => v.target_id === p.id).length;
         const isMe = p.id === myId;
         return (
@@ -335,7 +381,7 @@ export default function GameScreen() {
                 <TouchableOpacity
                   style={styles.revealBtn}
                   disabled={busy}
-                  onPress={() => call('reveal_card', { p_player_id: myId, p_card_id: c.card_id })}
+                  onPress={() => call('reveal_card', { p_player_id: myId, p_secret: mySecret, p_card_id: c.card_id })}
                 >
                   <Text style={styles.revealBtnTxt}>Розкрити</Text>
                 </TouchableOpacity>
@@ -353,7 +399,7 @@ export default function GameScreen() {
           <View style={styles.sectionLabel}>
             <Feather name="check-square" size={13} color={C.faint} />
             <Text style={styles.sectionLabelTxt}>ГОЛОСУВАННЯ</Text>
-            <Text style={styles.sectionLabelCount}>· {votes.length}/{alive.length}</Text>
+            <Text style={styles.sectionLabelCount}>· {humanVotes.length}/{aliveHumans.length}</Text>
           </View>
           {iVoted && <Text style={styles.voteNote}>Ваш голос враховано. Можна змінити вибір.</Text>}
           <View style={styles.voteWrap}>
@@ -373,7 +419,7 @@ export default function GameScreen() {
           <TouchableOpacity
             style={[styles.primaryBtn, (!selected || busy) && styles.disabled]}
             disabled={!selected || busy}
-            onPress={() => call('cast_vote', { p_session_id: session.id, p_voter_id: myId, p_target_id: selected })}
+            onPress={() => call('cast_vote', { p_session_id: session.id, p_voter_id: myId, p_secret: mySecret, p_target_id: selected })}
           >
             <Feather name="check-square" size={17} color={C.accentInk} />
             <Text style={styles.primaryBtnTxt}>Проголосувати</Text>
@@ -381,12 +427,14 @@ export default function GameScreen() {
         </>
       )}
 
-      {/* ── ВЕДУЧИЙ ── */}
-      {!finished && isHost && (
+      {actionError && <Text style={styles.actionError}>{actionError}</Text>}
+
+      {/* ── ПІДСУМОК: ведучий — будь-коли, інші — коли всі проголосували ── */}
+      {!finished && me && !me.is_bot && (isHost || allVoted) && (
         <TouchableOpacity
           style={[styles.resolveBtn, busy && styles.disabled]}
           disabled={busy}
-          onPress={() => { setSelected(null); call('resolve_round', { p_session_id: session.id }); }}
+          onPress={resolveRound}
         >
           <Feather name="award" size={17} color={C.dangerInk} />
           <Text style={styles.resolveBtnTxt}>Підбити підсумки раунду</Text>
@@ -452,7 +500,7 @@ function StatusBadge({ eliminated, inShelter, finished, voteCount }: { eliminate
     return <View style={[styles.badge, styles.badgeOut]}><Feather name="x" size={12} color={C.danger} /><Text style={[styles.badgeTxt, { color: C.danger }]}>вибув</Text></View>;
   }
   if (inShelter) {
-    return <View style={[styles.badge, styles.badgeShelter]}><Feather name="shield" size={12} color={C.okInk} /><Text style={[styles.badgeTxt, { color: C.okInk }]}>на борту</Text></View>;
+    return <View style={[styles.badge, styles.badgeShelter]}><Feather name="shield" size={12} color={C.okInk} /><Text style={[styles.badgeTxt, { color: C.okInk }]}>в укритті</Text></View>;
   }
   if (!finished && voteCount > 0) {
     return <View style={[styles.badge, styles.badgeVotes]}><Feather name="check-square" size={12} color={C.accent} /><Text style={[styles.badgeTxt, { color: C.accent }]}>{voteCount}</Text></View>;
@@ -533,6 +581,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 12 },
   center: { flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center' },
   error: { color: C.danger, fontSize: 16 },
+  actionError: { color: C.danger, fontSize: 13, textAlign: 'center', marginTop: 12, marginHorizontal: 16 },
   card: { backgroundColor: C.surface, borderRadius: 8, borderWidth: 1, borderColor: C.line, padding: 16, marginBottom: 12 },
   muted: { color: C.muted, fontSize: 13, lineHeight: 19 },
 

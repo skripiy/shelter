@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@expo/metro-runtime": "~3.2.1",
+    "@expo/vector-icons": "^14.0.2",
     "@shelter-accord/core": "*",
     "@supabase/supabase-js": "^2.45.0",
     "expo": "~51.0.0",

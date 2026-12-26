@@ -36,7 +36,7 @@
 | Адмін-панель | Next.js 14 + React Admin |
 | Спільна логіка | `@shelter-accord/core` (TypeScript монорепо) |
 | Інфраструктура | Docker Compose · Kong API Gateway · nginx |
-| CI/CD | GitHub Actions → SSH deploy |
+| Продакшн | Статика на nginx (GCP) + Supabase Cloud |
 
 ---
 
@@ -79,7 +79,7 @@ shelter/
 ├── packages/
 │   └── core/         # Спільні типи та логіка
 ├── supabase/
-│   └── migrations/   # 012 SQL-міграцій (схема + seed + ігрова логіка)
+│   └── migrations/   # 013 SQL-міграцій (схема + seed + ігрова логіка)
 ├── docker/           # Kong, nginx конфіги
 ├── scripts/          # gen-icons.mjs та інші утиліти
 ├── docker-compose.yml
@@ -104,7 +104,7 @@ make prod-up
 make cert DOMAIN=yourdomain.com EMAIL=you@example.com
 ```
 
-GitHub Actions автоматично деплоїть при `git push main` → [.github/workflows/deploy.yml](./.github/workflows/deploy.yml)
+Продакшн shelter.basecorp.net працює інакше: статика + Supabase Cloud, див. [DEPLOY.md](./DEPLOY.md).
 
 ---
 

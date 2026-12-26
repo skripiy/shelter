@@ -5,7 +5,7 @@ import {
 import { Feather } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams, router } from 'expo-router';
 import { supabase } from '@/lib/supabase';
-import { getPlayerId } from '@/lib/player';
+import { getPlayerId, getPlayerSecret } from '@/lib/player';
 import { C, R } from '@/theme';
 import type { GamePlayer, BotPersonality } from '@shelter-accord/core';
 
@@ -33,6 +33,7 @@ function sleep(ms: number) {
 export default function LobbyScreen() {
   const { code } = useLocalSearchParams<{ code: string }>();
   const myId = code ? getPlayerId(code) : null;
+  const mySecret = code ? getPlayerSecret(code) : null;
 
   const [players,       setPlayers]       = useState<GamePlayer[]>([]);
   const [personalities, setPersonalities] = useState<BotPersonality[]>([]);
@@ -118,9 +119,13 @@ export default function LobbyScreen() {
     if (!sid || starting) return;
     setStarting(true);
     setActionError(null);
-    const { error: e } = await supabase.rpc('start_game_session', { p_session_id: sid });
+    const { error: e } = await supabase.rpc('start_game_session', {
+      p_session_id: sid, p_player_id: myId, p_secret: mySecret,
+    });
     if (e) {
-      setActionError('Не вдалося почати гру. Спробуйте ще раз.');
+      setActionError(e.message?.includes('not_enough_players')
+        ? 'Потрібно щонайменше 2 гравці — додайте бота або дочекайтеся друзів.'
+        : 'Не вдалося почати гру. Спробуйте ще раз.');
       setStarting(false);
     } else {
       goToGame(code!);
@@ -134,7 +139,7 @@ export default function LobbyScreen() {
     setBotBusy(true);
     setActionError(null);
 
-    const args: Record<string, unknown> = { p_session_id: sid };
+    const args: Record<string, unknown> = { p_session_id: sid, p_player_id: myId, p_secret: mySecret };
     if (personalityId) args.p_personality_id = personalityId;
 
     const { error: e } = await supabase.rpc('add_bot_to_session', args);
@@ -164,6 +169,8 @@ export default function LobbyScreen() {
 
     const { error: e } = await supabase.rpc('remove_bot_from_session', {
       p_session_id: sid,
+      p_player_id: myId,
+      p_secret: mySecret,
       p_bot_id: botId,
     });
     if (e) {
@@ -306,9 +313,9 @@ export default function LobbyScreen() {
       {!loading && (
         isHost ? (
           <TouchableOpacity
-            style={[styles.primaryBtn, starting && styles.disabled]}
+            style={[styles.primaryBtn, (starting || players.length < 2) && styles.disabled]}
             onPress={handleStart}
-            disabled={starting}
+            disabled={starting || players.length < 2}
             activeOpacity={0.85}
           >
             {starting

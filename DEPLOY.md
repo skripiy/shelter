@@ -1,6 +1,66 @@
-# Shelter Accord — Production Deployment Guide
+# Shelter Accord — Deployment Guide
 
-## Архітектура продакшну
+## Продакшн: shelter.basecorp.net
+
+```
+Браузер ── https://shelter.basecorp.net ── nginx на VM у Google Cloud (лише статика)
+   │            /         → гра (Expo web)
+   │            /admin/   → адмін-панель (Next.js static export)
+   └────── https://<ref>.supabase.co ── Supabase Cloud (Postgres, Auth, Realtime)
+```
+
+Сервер не виконує код гри: логіка — у SQL-функціях Supabase (`supabase/migrations`).
+
+### Оновити сайт
+
+`.env` (не в git) містить `SUPABASE_URL` і `SUPABASE_ANON_KEY` (publishable key).
+
+```bash
+set -a; . ./.env; set +a
+bash deploy/build.sh                # → deploy/shelter.tar.gz
+gcloud compute scp deploy/shelter.tar.gz <vm>:/tmp/ --zone <zone>
+```
+
+На VM:
+
+```bash
+sudo rm -rf /var/www/shelter.new && sudo mkdir /var/www/shelter.new
+sudo tar -xzf /tmp/shelter.tar.gz -C /var/www/shelter.new --no-same-owner
+sudo chown -R www-data:www-data /var/www/shelter.new
+sudo rm -rf /var/www/shelter.prev
+sudo mv /var/www/shelter /var/www/shelter.prev && sudo mv /var/www/shelter.new /var/www/shelter
+```
+
+### Перше налаштування VM
+
+DNS-запис має вести на VM (Cloudflare: DNS only, поки немає сертифіката). Сайт уже в `/var/www/shelter`:
+
+```bash
+sudo bash /tmp/setup-shelter.sh     # deploy/setup-shelter.sh: nginx + Let's Encrypt
+```
+
+### Нова міграція
+
+```bash
+npx supabase init                   # один раз; config не комітимо
+npx supabase link --project-ref <ref>
+npx supabase db push --remote       # без --remote CLI звертається до локальної БД
+```
+
+### Доступ до адмінки
+
+Створіть користувача в Supabase (Authentication → Users), потім у SQL Editor:
+
+```sql
+UPDATE auth.users SET raw_app_meta_data = raw_app_meta_data || '{"role":"admin"}'
+WHERE email = 'you@example.com';
+```
+
+---
+
+# Альтернатива: власний сервер (Docker, self-hosted Supabase)
+
+## Архітектура
 
 ```
 Internet
@@ -101,38 +161,6 @@ make prod-up
 - `https://yourdomain.com` — гра
 - `https://yourdomain.com/admin` — адмін-панель
 - `https://yourdomain.com/supabase` — Supabase API
-
----
-
-## GitHub Actions (автоматичний деплой)
-
-### Налаштування секретів у GitHub
-
-Перейдіть: `Settings → Secrets → Actions → New repository secret`
-
-| Secret | Значення |
-|--------|----------|
-| `SSH_HOST` | IP або hostname вашого сервера |
-| `SSH_USER` | Unix-користувач (напр. `ubuntu`) |
-| `SSH_PRIVATE_KEY` | Приватний SSH ключ (повний вміст `~/.ssh/id_rsa`) |
-| `SSH_PORT` | SSH порт (за замовчуванням `22`) |
-| `DEPLOY_PATH` | Шлях до проекту на сервері (напр. `/home/ubuntu/shelter-accord`) |
-
-**Генерація SSH ключа для деплою:**
-```bash
-ssh-keygen -t ed25519 -C "github-deploy" -f ~/.ssh/shelter_deploy
-cat ~/.ssh/shelter_deploy.pub >> ~/.ssh/authorized_keys  # на сервері
-# Вміст ~/.ssh/shelter_deploy (приватний) → GitHub Secret SSH_PRIVATE_KEY
-```
-
-### Після налаштування
-
-Кожен `git push` в гілку `main` автоматично:
-1. Підключається по SSH до сервера
-2. Виконує `git pull`
-3. Перезбирає Docker-образи
-4. Застосовує нові міграції (через `migrator`)
-5. Перезапускає контейнери
 
 ---
 
